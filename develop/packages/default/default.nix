@@ -1,31 +1,19 @@
 {
+  inputs,
   lib,
   namespace,
-  inputs,
   pkgs,
-  system,
   ...
 }:
 let
-  inherit (lib.${namespace})
-    pythonVersion
-    toml
-    mapPackages
-    ;
+  inherit (lib.${namespace}) mkPythonSet name workspace;
+  inherit (pkgs.callPackages inputs.pyproject-nix.build.util { }) mkApplication;
 
-  python = pkgs.${pythonVersion};
-  pythonPkgs = python.pkgs;
+  pythonSet = mkPythonSet pkgs;
 in
-pythonPkgs.buildPythonPackage {
-  pname = toml.project.name or "example";
-  version = toml.project.version or "0.1.0";
-  format = "pyproject";
-
-  src = ../../../.;
-
-  build-system = mapPackages pythonPkgs toml.build-system.requires;
-
-  dependencies = mapPackages pythonPkgs toml.project.dependencies;
-
-  buildInputs = inputs.self.checks.${system}.git-hooks.enabledPackages;
+# A virtualenv with the runtime dependencies, exposing only this project's
+# files and scripts.
+mkApplication {
+  venv = pythonSet.mkVirtualEnv "${name}-env" workspace.deps.default;
+  package = pythonSet.${name};
 }
