@@ -1,29 +1,42 @@
 {
+  inputs,
   lib,
   namespace,
   pkgs,
-  inputs,
   system,
   ...
 }:
 let
-  inherit (lib.${namespace}) pythonVersion mapPackages toml;
+  inherit (lib.${namespace})
+    editableOverlay
+    mkPythonSet
+    name
+    workspace
+    ;
+  gitHooks = inputs.self.checks.${system}.git-hooks;
 
-  python = pkgs.${pythonVersion};
-
-  currentPackage = inputs.self.packages.${system}.default;
+  pythonSet = (mkPythonSet pkgs).overrideScope editableOverlay;
+  virtualenv = pythonSet.mkVirtualEnv "${name}-dev-env" workspace.deps.all;
 in
 pkgs.mkShell {
-  packages = [
-    (python.withPackages (
-      ps:
-      [
-        currentPackage
-      ]
-      ++ mapPackages ps toml.project.dependencies
-    ))
-  ];
+  packages =
+    with pkgs;
+    [
+      virtualenv
+      uv
+    ]
+    ++ gitHooks.enabledPackages;
 
-  inputsFrom = [ currentPackage ];
-  inherit (inputs.self.checks.${system}.git-hooks) shellHook;
+  # Nix owns the virtualenv, so uv must not sync it or download interpreters.
+  env = {
+    UV_NO_SYNC = "1";
+    UV_PYTHON = pythonSet.python.interpreter;
+    UV_PYTHON_DOWNLOADS = "never";
+  };
+
+  shellHook = ''
+    unset PYTHONPATH
+    export REPO_ROOT=$(git rev-parse --show-toplevel)
+    ${gitHooks.shellHook}
+  '';
 }

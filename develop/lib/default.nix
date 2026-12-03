@@ -1,31 +1,37 @@
+{ inputs, lib, ... }:
 let
-  stripName =
-    dep:
-    let
-      # https://peps.python.org/pep-0508/#names
-      m = builtins.match "^([a-zA-Z0-9_.-]+).*" dep;
-    in
-    if m != null then builtins.head m else dep;
+  pyproject = fromTOML (builtins.readFile ../../pyproject.toml);
+  workspace = inputs.uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ../..; };
+  name = inputs.pyproject-nix.lib.pypa.normalizePackageName pyproject.project.name;
 
-  toml = builtins.fromTOML (builtins.readFile ../../pyproject.toml);
-
-  # Resolve `<major>.<minor>` from `requires-python` into a nixpkgs
-  # attribute name, e.g. ">=3.12" -> "python312".
-  versionMatch = builtins.match "[^0-9]*([0-9]+)\\.([0-9]+).*" (
-    toml.project.requires-python or ">=3"
-  );
-  pythonVersion =
-    if versionMatch != null then
-      "python${builtins.elemAt versionMatch 0}${builtins.elemAt versionMatch 1}"
-    else
-      "python3";
+  # The first `<major>.<minor>` in `requires-python` picks the interpreter,
+  # so ">=3.12" means `python312`.
+  version = builtins.match "[^0-9]*([0-9]+)\\.([0-9]+).*" (pyproject.project.requires-python or "");
+  pythonAttr = if version == null then "python3" else "python${lib.concatStrings version}";
 in
-rec {
-  inherit
-    stripName
-    toml
-    pythonVersion
-    ;
+{
+  inherit name workspace;
 
-  mapPackages = ps: names: map (dep: ps.${stripName dep}) names;
+  mkPythonSet =
+    pkgs:
+    (pkgs.callPackage inputs.pyproject-nix.build.packages {
+      python = pkgs.${pythonAttr};
+    }).overrideScope
+      (
+        lib.composeManyExtensions [
+          inputs.pyproject-build-systems.overlays.wheel
+          (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
+        ]
+      );
+
+  # Installs the project from the working tree. `REPO_ROOT` is expanded at
+  # runtime. Hatchling also needs `editables` for this kind of build.
+  editableOverlay = lib.composeManyExtensions [
+    (workspace.mkEditablePyprojectOverlay { root = "$REPO_ROOT"; })
+    (final: prev: {
+      ${name} = prev.${name}.overrideAttrs (old: {
+        nativeBuildInputs = old.nativeBuildInputs ++ final.resolveBuildSystem { editables = [ ]; };
+      });
+    })
+  ];
 }
